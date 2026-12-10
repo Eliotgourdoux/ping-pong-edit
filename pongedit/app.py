@@ -82,12 +82,12 @@ def main():
 
     # Thème : suit macOS (Dark / Light), y compris à chaud via System Settings →
     # Appearance. La palette doit être posée AVANT de construire la fenêtre.
-    style.apply_palette(style.preferred_dark())
+    style.apply_theme_name(style.preferred_theme())
 
     win = MainWindow()
 
     def _on_color_scheme_changed(*_):
-        if style.apply_palette(style.preferred_dark()):
+        if style.apply_theme_name(style.preferred_theme()):
             # Toutes les fenêtres principales ouvertes dans ce processus.
             for w in QApplication.topLevelWidgets():
                 if isinstance(w, MainWindow):

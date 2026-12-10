@@ -128,3 +128,8 @@ def logical_key(event) -> str | None:
 def label(logical: str) -> str:
     """Ce qu'il faut afficher pour ce raccourci sur le clavier courant."""
     return _LABELS.get(family(), {}).get(logical, logical)
+
+
+def cmd(letter: str) -> str:
+    """Raccourci « commande » tel qu'affiché : ⌘O sur Mac, Ctrl+O sur Windows et Linux."""
+    return ("⌘" if sys.platform == "darwin" else "Ctrl+") + letter

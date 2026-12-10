@@ -33,3 +33,7 @@ frontend/
 # Notes et captures du travail de design (locales)
 CRITIQUE.md
 captures-neon/
+
+# Graphe de connaissances graphify (régénéré en local) et icône de dossier macOS (« Icon\r »)
+graphify-out/
+/Icon?

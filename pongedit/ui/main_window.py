@@ -3,7 +3,7 @@
 import math, os, sys, tempfile, shutil, re, json, time
 from pathlib import Path
 from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QFileDialog, QListWidget, QListWidgetItem, QDoubleSpinBox,
     QLineEdit, QProgressBar, QComboBox, QSizePolicy, QFrame, QDialog,
     QScrollArea, QCheckBox, QSplitter, QStackedWidget, QAbstractSpinBox, QTextEdit,
@@ -42,13 +42,19 @@ from pongedit.export.segments import (
 from pongedit.export.worker import ExportWorker
 from pongedit.export import intro as _intro
 from pongedit.ball.trail import TRAIL_LABELS, TrailWorker
-from pongedit.ui.glass import glass_window, glass_dialog, add_glow, GlassPanel, VideoStage
-from pongedit.ui.polish import FadeButton as QPushButton, play_entrance, ElidedCombo
-from pongedit.ui.style import UI, _card, _field_label, _sep, themed, restyle_registered, is_dark, apply_palette, save_theme_choice
+from pongedit.ui.backdrop import theme_window
+from pongedit.ui import squircle
+from pongedit.ui.squircle import squircle_path, squircle_qss
+from pongedit.ui.polish import ElidedCombo
+from pongedit.ui.style import (UI, _card, _field_label, _sep, themed, restyle_registered, is_dark,
+                              is_marble, serif_css, pane_bg as _pane_bg, apply_theme_name,
+                              save_theme_choice, next_theme, THEME_LABELS)
 from pongedit.ui.action_list import ActionDelegate, ROLE_KIND, ROLE_TITLE, ROLE_SUB, ROLE_TIME
 from pongedit.ui.timeline import TimelineWidget
 from pongedit.ui.scoreboard import ScoreboardWidget
 from pongedit.ui.video import VideoContainer
+from pongedit.ui.controls import DocChip, FlatButton, ModeSegment, Popover
+from pongedit.ui.hints import HintBar, ShortcutSheet
 from pongedit.ui.dialogs import IntroCardDialog, MergeDialog
 
 
@@ -268,13 +274,13 @@ class ToggleRow(QCheckBox):
         edge = self._mix(edge_off, accent, t * (0.85 if dark else 0.7))
         p.setPen(QPen(edge, 1))
         p.setBrush(bg)
-        p.drawRoundedRect(r, 10, 10)
+        p.drawPath(squircle_path(r, squircle.R_CONTROL + 2))
 
         if self.hasFocus():
             ring = QColor(accent); ring.setAlpha(110)
             p.setPen(QPen(ring, 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(r.adjusted(1.5, 1.5, -1.5, -1.5), 9, 9)
+            p.drawPath(squircle_path(r.adjusted(1.5, 1.5, -1.5, -1.5), squircle.R_CONTROL + .5))
 
         # ── Pastille + glyphe de l'option ──
         tile = QRectF(12, (self.height() - 34) / 2, 34, 34)
@@ -282,7 +288,7 @@ class ToggleRow(QCheckBox):
                             accent, (0.22 if dark else 0.14) * t)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(tile_bg)
-        p.drawRoundedRect(tile, 8, 8)
+        p.drawPath(squircle_path(tile, squircle.R_SEG + 2))
 
         self._icon(p, tile, t, dark)
         p.setPen(Qt.PenStyle.NoPen)
@@ -330,9 +336,46 @@ from pongedit import keymap
 from pongedit.keymap import label as KL
 
 
+class _TopBar(QWidget):
+    """Barre du haut, 46 px : document à gauche, segment de mode au centre exact de la colonne,
+    thème + ⋯ à droite. Le nom du document s'arrête avant le segment (élision au milieu)."""
+
+    H = 46
+
+    def __init__(self, left: QWidget, center: QWidget, right: list[QWidget]):
+        super().__init__()
+        self.setFixedHeight(self.H)
+        self._l, self._c, self._r = left, center, right
+        for w in (left, center, *right):
+            w.setParent(self)
+
+    def relayout(self):
+        w, h = self.width(), self.height()
+        cw = self._c.sizeHint().width()
+        cx = (w - cw) // 2
+        self._c.setGeometry(cx, (h - self._c.height()) // 2, cw, self._c.height())
+        x = w
+        for b in reversed(self._r):
+            x -= b.width()
+            b.move(x, (h - b.height()) // 2)
+            x -= 4
+        lw = max(self._l.minimumSizeHint().width(), min(self._l.sizeHint().width(), cx - 16))
+        self._l.setGeometry(0, (h - self._l.height()) // 2, lw, self._l.height())
+
+    def resizeEvent(self, e):
+        self.relayout()
+        super().resizeEvent(e)
+
+    def event(self, e):
+        if e.type() == QEvent.Type.LayoutRequest:   # le nom du document a changé
+            self.relayout()
+        return super().event(e)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        squircle.install()
         self.setWindowTitle(
             f"Ping Pong Live Edit 🏓  v{APP_VERSION}"
             + ("" if INSTANCE_SLOT == "1" else f" — fenêtre {INSTANCE_SLOT}")
@@ -394,7 +437,7 @@ class MainWindow(QMainWindow):
         self._setup_player()
         self._apply_mute_state()
         self._apply_styles()
-        glass_window(self)   # voile translucide + flou natif (cf. ui/glass.py)
+        theme_window(self)   # fond du thème : photo de marbre en thème marbre, sinon rien (cf. ui/backdrop.py)
         QApplication.instance().installEventFilter(self)
 
         # Restore last opened video (propre à la fenêtre) + historique partagé,
@@ -406,6 +449,7 @@ class MainWindow(QMainWindow):
             last = ""
         self._recent_videos = _merge_recent(_read_shared_recent(), [])
         self._refresh_history_combo()
+        self._refresh_hint_mode()
         if last and Path(last).exists():
             QTimer.singleShot(0, lambda: self._load_video(last))
 
@@ -418,169 +462,61 @@ class MainWindow(QMainWindow):
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
 
-        # ── Left ──
+        # ── Left : barre du haut, moniteur (image + lecture), timeline, aide ──
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(0, 10, 0, 12)
+        lv.setContentsMargins(12, 0, 12, 2)
         lv.setSpacing(0)
 
-        def _side(w):   # vitres alignées sur la vitre vidéo (qui garde 8 px de halo de chaque côté)
-            box = QWidget(); hb = QHBoxLayout(box); hb.setContentsMargins(8, 0, 8, 0); hb.setSpacing(0)
-            hb.addWidget(w); return box
-
-        tb = GlassPanel(radius=24, glow=0.6); tb.setFixedHeight(48); tb.setObjectName("toolbar")
-        self._tb_wrap = tb
-        tbl = QHBoxLayout(tb); tbl.setContentsMargins(10, 0, 8, 0); tbl.setSpacing(6)
-        brand = QLabel("Ping Pong Edit")
-        themed(brand, lambda: (
-            f"color:{UI['text']}; font-size:15px; font-weight:700;"
-            "background:transparent; padding-right:6px;"
-        ))
-        self.brand_lbl = brand
-        tbl.addWidget(brand)
-        btn = self.open_btn = QPushButton("Ouvrir une vidéo")
-        btn.setProperty("variant", "primary")
-        btn.setProperty("inToolbar", True)   # même hauteur (34 px) que le reste de la barre
-        btn.setToolTip("Choisir un fichier vidéo à monter")
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.clicked.connect(self._open_file)
-        tbl.addWidget(btn)
-        self.history_combo = ElidedCombo()   # texte trop long : « … » au lieu d'une coupe nette
-        # Souple : c'est elle qui absorbe en premier la largeur perdue.
-        self.history_combo.setMinimumWidth(140)
-        self.history_combo.setMaximumWidth(320)
-        self.history_combo.setSizePolicy(QSizePolicy.Policy.Expanding,
-                                         QSizePolicy.Policy.Fixed)
-        self.history_combo.setToolTip("Rouvrir une vidéo récente (session restaurée automatiquement)")
-        self.history_combo.setCursor(Qt.PointingHandCursor)
-        self.history_combo.currentIndexChanged.connect(self._load_history_selection)
-        tbl.addWidget(self.history_combo)
-        tbl.addSpacing(6)
-        self.new_win_btn = QPushButton("Nouvelle fenêtre")
-        self.new_win_btn.setProperty("variant", "toolbar")
-        self.new_win_btn.setToolTip("Ouvrir une fenêtre indépendante pour monter un autre match en parallèle")
-        self.new_win_btn.setCursor(Qt.PointingHandCursor)
-        self.new_win_btn.clicked.connect(self._open_new_window)
-        tbl.addWidget(self.new_win_btn)
-        self.merge_btn = QPushButton("Fusionner")
-        self.merge_btn.setProperty("variant", "toolbar")
-        self.merge_btn.setToolTip(
-            "Coller plusieurs vidéos bout à bout en un seul fichier, ouvert "
-            "ensuite dans l'éditeur"
-        )
-        self.merge_btn.setCursor(Qt.PointingHandCursor)
-        self.merge_btn.clicked.connect(self._open_merge_dialog)
-        tbl.addWidget(self.merge_btn)
-        self.hl_btn = QPushButton("Mode highlight")
-        self.hl_btn.setObjectName("hlBtn")
-        self.hl_btn.setProperty("variant", "toolbar")
-        self.hl_btn.setCheckable(True)
-        self.hl_btn.setToolTip(
-            "Trier les séquences conservées : chaque séquence est lue puis mise en pause.\n"
-            f"{KL('I')} garder  ·  {KL('N')} jeter  ·  ← → séquence préc./suiv.  ·  ⇧← → ±5 s  ·  Espace revoir  ·  Échap quitter\n"
-            "Rouvrable après le tri pour corriger une décision."
-        )
-        self.hl_btn.setCursor(Qt.PointingHandCursor)
-        self.hl_btn.clicked.connect(self._hl_toggle)
-        tbl.addWidget(self.hl_btn)
-        tbl.addStretch()
-        self.version_btn = QPushButton(f"v{APP_VERSION}")
-        self.version_btn.setProperty("variant", "toolbar")
-        self.version_btn.setToolTip("Version installée — À propos, notes de version, mises à jour")
-        self.version_btn.setCursor(Qt.PointingHandCursor)
-        self.version_btn.clicked.connect(self._check_updates)
-        tbl.addWidget(self.version_btn)
-        self.theme_btn = QPushButton()
-        self.theme_btn.setProperty("variant", "toolbar")
-        self.theme_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_btn.setFixedSize(38, 34)
+        # Barre du haut, trois groupes : document ▾ · Montage | Highlights · thème + ⋯
+        self.doc_chip = DocChip()
+        self.doc_chip.setToolTip(f"Ouvrir une vidéo, rouvrir une vidéo récente, fusionner  ({keymap.cmd('O')})")
+        self.doc_chip.clicked.connect(self._show_doc_menu)
+        self.mode_seg = ModeSegment()
+        self.mode_seg.setToolTip("Highlights : trier les séquences conservées une à une "
+                                 f"({KL('I')} garder, {KL('N')} jeter)")
+        self.mode_seg.mode_requested.connect(self._on_mode_requested)
+        self.theme_btn = FlatButton(where="page", height=32)
+        self.theme_btn.setFixedSize(32, 32)
         self.theme_btn.clicked.connect(self._toggle_theme)
         self._update_theme_btn()
-        tbl.addWidget(self.theme_btn)
-        self.theme_btn.hide()   # verre néon : un seul thème (sombre), le sélecteur n'a plus d'effet
-        self.mute_btn = QPushButton("Son")
-        self.mute_btn.setProperty("variant", "toolbar")
-        self.mute_btn.setCheckable(True)
-        self.mute_btn.setToolTip(f"Couper / rétablir le son  ({KL('M')})")
-        self.mute_btn.setCursor(Qt.PointingHandCursor)
-        self.mute_btn.clicked.connect(self._toggle_mute)
-        tbl.addWidget(self.mute_btn)
-        self.speed_lbl = QLabel("1×")
-        self.speed_lbl.setObjectName("badge")
-        self.speed_lbl.setToolTip("Vitesse de lecture  ( ↓ ralentir · ↑ accélérer )")
-        self.speed_lbl.setAlignment(Qt.AlignCenter)
-        self.speed_lbl.setMinimumWidth(58)
-        self.speed_lbl.setFixedHeight(34)
-        tbl.addWidget(self.speed_lbl)
-        # Même gabarit pour tout le haut : 34 px, centré verticalement.
-        for w_ in (self.open_btn, self.history_combo, self.new_win_btn, self.merge_btn,
-                   self.hl_btn, self.version_btn, self.theme_btn, self.mute_btn, self.speed_lbl):
-            w_.setFixedHeight(34)
-        tbl.setAlignment(Qt.AlignVCenter)
-        lv.addWidget(_side(tb))
-        lv.addSpacing(10)   # + 6 px de marge du cadre vidéo = 16
+        self.more_btn = FlatButton("", "dots", where="page", height=32)
+        self.more_btn.setFixedSize(32, 32)
+        self.more_btn.setToolTip("Raccourcis clavier, version et mises à jour")
+        self.more_btn.clicked.connect(self._show_more_menu)
+        self._topbar = _TopBar(self.doc_chip, self.mode_seg, [self.theme_btn, self.more_btn])
+        lv.addWidget(self._topbar)
+
+        # Historique : la liste reste la source des récents (menu document, écran vide),
+        # mais n'est plus affichée.
+        self.history_combo = ElidedCombo(self._topbar)
+        self.history_combo.hide()
+        self.history_combo.currentIndexChanged.connect(self._load_history_selection)
+        self._recent_cache: list[tuple[str, str, str]] = []
 
         self.video_container = VideoContainer()
-        self.video_stage = VideoStage(self.video_container)
-        self.video_container.video_item.nativeSizeChanged.connect(
-            lambda *_: self.video_stage.set_native_size(
-                self.video_container.video_item.nativeSize().width(),
-                self.video_container.video_item.nativeSize().height()))
-        self.video_stage.attach(self.video_container.video_item)
-        lv.addWidget(self.video_stage, 1)
+        self.video_container.open_requested.connect(self._open_file)
+        self.video_container.recent_requested.connect(self._load_video)
+        lv.addWidget(self.video_container, 1)
         lv.addSpacing(10)
 
         self.timeline = TimelineWidget()
-        _tlw = GlassPanel(radius=22, glow=0.5)
-        _tl = QVBoxLayout(_tlw); _tl.setContentsMargins(6, 6, 6, 6); _tl.setSpacing(0)
-        _tl.addWidget(self.timeline)
-        lv.addWidget(_side(_tlw))
-        lv.addSpacing(12)
+        self.timeline.hide()               # sans vidéo, pas de timeline vide
+        lv.addWidget(self.timeline)
 
-        # Raccourcis : chips « touche » + libellé discret. Une page par mode
-        # (montage / highlight) dans une pile : même hauteur, rien ne bouge
-        # quand on bascule (cf. _set_hints_mode).
-        hint_pages = [
-            [   # montage
-                [(KL("A"), "point J1"), (KL("S"), "point J2"), (KL("C"), "couper (tenir)"),
-                 (KL("F"), "changer service"), (KL("R"), "rotation"), ("↑ ↓", "vitesse")],
-                [(KL("Z"), "annuler"), ("⇧" + KL("Z"), "rétablir"), ("Espace", "lecture / pause"),
-                 (KL("M"), "muet"), ("← →", "±5 s")],
-            ],
-            [   # mode highlight
-                [(KL("I"), "garder séquence"), (KL("N"), "jeter séquence"),
-                 ("Espace", "revoir séquence"), ("← →", "séquence")],
-                [(KL("Z"), "annuler"), (KL("M"), "muet"), ("⇧← →", "±5 s"), ("↑ ↓", "vitesse"),
-                 ("Échap", "quitter highlight")],
-            ],
-        ]
-        self.hints_stack = QStackedWidget()
-        for rows in hint_pages:
-            hints = GlassPanel(radius=22, glow=0.5)
-            hints.setObjectName("hints")
-            hv = QVBoxLayout(hints)
-            hv.setContentsMargins(16, 8, 16, 9)
-            hv.setSpacing(4)
-            for row in rows:
-                hl = QHBoxLayout(); hl.setSpacing(6); hl.setContentsMargins(0, 0, 0, 0)
-                for key, desc in row:
-                    k = QLabel(key); k.setObjectName("kbd")
-                    d = QLabel(desc); d.setObjectName("hint")
-                    hl.addWidget(k); hl.addWidget(d); hl.addSpacing(8)
-                hl.addStretch()
-                hv.addLayout(hl)
-            self.hints_stack.addWidget(hints)
-        lv.addWidget(_side(self.hints_stack))
+        # Aide : les quatre touches du mode en cours ; le reste dans la feuille « ? ».
+        self.hint_bar = HintBar()
+        self.hint_bar.sheet_requested.connect(self._toggle_sheet)
+        lv.addWidget(self.hint_bar)
 
         # ── Right ──
         # Largeur souple entre deux bornes plutôt que figée : le panneau suit la
         # fenêtre, et son contenu défile quand la hauteur ne suffit plus.
         right = QWidget()
-        right.setMinimumWidth(380)   # largeur mini du contenu + la barre de défilement
-        right.setMaximumWidth(460)
-        self._right_pane = right
+        right.setMinimumWidth(340)   # largeur mini du contenu + la barre de défilement
+        right.setMaximumWidth(440)
         right.setObjectName("rightPane")
-        themed(right, lambda: f"QWidget#rightPane{{background:{UI['bg']};border:none;}}")
+        themed(right, lambda: f"QWidget#rightPane{{background:{_pane_bg()};border-left:1px solid {UI['border']};}}")
         right_outer = QVBoxLayout(right)
         right_outer.setContentsMargins(0, 0, 0, 0)
         right_outer.setSpacing(0)
@@ -594,11 +530,11 @@ class MainWindow(QMainWindow):
 
         right_panel = QWidget()
         right_panel.setObjectName("rightPanel")
-        themed(right_panel, lambda: f"QWidget#rightPanel{{background:{UI['bg']};}}")
+        themed(right_panel, lambda: f"QWidget#rightPanel{{background:{_pane_bg()};}}")
         right_scroll.setWidget(right_panel)
         rv = QVBoxLayout(right_panel)
-        rv.setContentsMargins(8, 10, 10, 12)
-        rv.setSpacing(16)
+        rv.setContentsMargins(12, 12, 12, 12)
+        rv.setSpacing(10)
 
         # Le panneau est une pile de cartes ; `rv` reste la pile, `cv` la carte courante.
         card, cv = _card("Match", spacing=10)
@@ -867,7 +803,7 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)   # ni le lecteur ni le panneau ne disparaissent
         splitter.setHandleWidth(1)
-        themed(splitter, lambda: "QSplitter::handle{background:transparent;}")
+        themed(splitter, lambda: f"QSplitter::handle{{background:{UI['border']};}}")
         splitter.addWidget(left)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 1)   # tout l'espace gagné va au lecteur
@@ -876,70 +812,154 @@ class MainWindow(QMainWindow):
         rl.addWidget(splitter)
         self._splitter = splitter
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not getattr(self, "_entered", False):
-            self._entered = True
-            # Entrée unique (<= 0,34 s), lancée APRÈS le premier rendu, 3 groupes.
-            QTimer.singleShot(90, lambda: setattr(self, "_entrance", play_entrance(
-                [self._tb_wrap, self._right_pane, self.hints_stack])))
+        # Feuille des raccourcis, posée sur toute la fenêtre (cachée par défaut).
+        self.shortcut_sheet = ShortcutSheet(self)
+        # Glisser une vidéo n'importe où dans la fenêtre l'ouvre.
+        self.setAcceptDrops(True)
+        self.video_container.video_view.setAcceptDrops(False)
+        self.video_container.video_view.viewport().setAcceptDrops(False)
+        self._build_menus()
+
+    def _build_menus(self):
+        """Raccourcis ⌘ (Ouvrir, Nouvelle fenêtre) et, sur macOS, la barre de menus native.
+        Rien que des ⌘ : les touches seules restent à l'éditeur (cf. eventFilter)."""
+        from PySide6.QtGui import QAction, QKeySequence, QGuiApplication
+        from pongedit import update_ui
+
+        def act(text, slot, shortcut=None, role=None):
+            a = QAction(text, self)
+            if shortcut is not None:
+                a.setShortcut(QKeySequence(shortcut))
+            if role is not None:
+                a.setMenuRole(role)
+            a.triggered.connect(lambda *_: slot())
+            return a
+
+        self.act_open = act("Ouvrir une vidéo…", self._open_file, QKeySequence.StandardKey.Open)
+        self.act_new_win = act("Nouvelle fenêtre", self._open_new_window, QKeySequence.StandardKey.New)
+        self.addAction(self.act_open)
+        self.addAction(self.act_new_win)
+        if QGuiApplication.platformName() != "cocoa":
+            return   # ailleurs, pas de barre de menus dans la fenêtre : les ⌘ suffisent
+        mb = self.menuBar()
+        m = mb.addMenu("Fichier")
+        m.addAction(self.act_open)
+        m.addAction(act("Fusionner des vidéos…", self._open_merge_dialog))
+        m.addSeparator()
+        m.addAction(self.act_new_win)
+        h = mb.addMenu("Aide")
+        h.addAction(act("Raccourcis clavier", self._toggle_sheet))
+        h.addAction(act("Notes de cette version…", lambda: update_ui.show_notes(self)))
+        h.addAction(act("À propos de Ping Pong Edit…", lambda: update_ui.show_about(self),
+                        role=QAction.MenuRole.AboutRole))
+        h.addAction(act("Vérifier les mises à jour…",
+                        lambda: update_ui.manual_check(self, self.more_btn),
+                        role=QAction.MenuRole.ApplicationSpecificRole))
 
     def resizeEvent(self, event):
-        # Sous ~1080 px, les libellés de la barre ne tiennent plus côte à côte :
-        # ils tombent à l'icône seule, l'info-bulle prenant le relais.
         super().resizeEvent(event)
-        if hasattr(self, "open_btn"):   # un resize peut précéder la construction de l'UI
-            self._set_compact_toolbar(self.width() < 1500)
-            self.brand_lbl.setVisible(self.width() >= 1320)
+        sheet = getattr(self, "shortcut_sheet", None)
+        if sheet is not None and sheet.is_open():
+            sheet.setGeometry(self.rect())
 
-    def _set_compact_toolbar(self, compact: bool):
-        if getattr(self, "_compact_toolbar", None) == compact:
+    # ── Barre du haut : menus ─────────────────────────────────────────────────
+
+    def _run_popover(self, pop: Popover, anchor, align: str):
+        # Un clic sur la puce pendant que son menu est ouvert ferme le menu sans le rouvrir.
+        if time.monotonic() - getattr(self, "_pop_closed_at", 0.0) < 0.25:
+            pop.deleteLater()
             return
-        self._compact_toolbar = compact
-        for btn, full, short in ((self.open_btn,    "Ouvrir une vidéo", "Ouvrir"),
-                                 (self.new_win_btn, "Nouvelle fenêtre", "+ Fenêtre"),
-                                 (self.merge_btn,   "Fusionner",        "Fusionner"),
-                                 (self.hl_btn,      "Mode highlight",   "Highlights")):
-            btn.setText(short if compact else full)
-        self._apply_mute_state()
-        self._fit_toolbar()
+        anchor.set_open(True)
 
-    def _shed_toolbar_items(self):
-        """Demi-écran : si la barre ne tient pas, version puis historique s'effacent
-        (au lieu de laisser les boutons se chevaucher)."""
-        if getattr(self, "_shedding", False):   # show/hide relance un Resize : pas de boucle
+        def closed():
+            anchor.set_open(False)
+            self._pop_closed_at = time.monotonic()
+
+        pop.closed.connect(closed)
+        pop.popup_at(anchor, align)
+
+    def _show_doc_menu(self):
+        pop = Popover(self, min_w=260)
+        pop.add("Ouvrir une vidéo…", keymap.cmd("O"), self._open_file)
+        recents = [r for r in self._recent_cache if r[0] != self.video_path][:3]
+        if recents:
+            pop.add_sep()
+            pop.add_label("Récents")
+            for path, name, export in recents:
+                pop.add(name, export, lambda p=path: self._load_video(p))
+        pop.add_sep()
+        pop.add("Fusionner des vidéos…", "", self._open_merge_dialog)
+        pop.add("Nouvelle fenêtre", keymap.cmd("N"), self._open_new_window)
+        self._run_popover(pop, self.doc_chip, "left")
+
+    def _show_more_menu(self):
+        from pongedit import update_ui
+        pop = Popover(self, min_w=250)
+        pop.add("Raccourcis clavier", "?", self._toggle_sheet)
+        pop.add_sep()
+        pop.add("Notes de cette version…", f"v{APP_VERSION}", lambda: update_ui.show_notes(self))
+        pop.add("À propos de Ping Pong Edit…", "", lambda: update_ui.show_about(self))
+        pop.add("Vérifier les mises à jour", "", lambda: update_ui.manual_check(self, self.more_btn))
+        self._run_popover(pop, self.more_btn, "right")
+
+    def _toggle_sheet(self):
+        self.shortcut_sheet.toggle("hl" if self._hl_review else "edit")
+
+    def _on_mode_requested(self, highlight: bool):
+        if highlight:
+            self._hl_enter()
+        else:
+            self._hl_exit()
+
+    def _refresh_hint_mode(self):
+        """Ligne d'aide : vide (pas de vidéo), coupe en cours, Highlights ou Montage."""
+        if not self.video_path:
+            mode = "empty"
+        elif self.is_cutting:
+            mode = "cut"
+        elif self._hl_review:
+            mode = "hl"
+        else:
+            mode = "edit"
+        self.hint_bar.set_mode(mode)
+
+    # ── Glisser-déposer ───────────────────────────────────────────────────────
+
+    _VIDEO_EXT = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".webm"}
+
+    def _dropped_video(self, e) -> str | None:
+        md = e.mimeData()
+        if not md.hasUrls():
+            return None
+        for u in md.urls():
+            if u.isLocalFile() and Path(u.toLocalFile()).suffix.lower() in self._VIDEO_EXT:
+                return u.toLocalFile()
+        return None
+
+    def dragEnterEvent(self, e):
+        if self._dropped_video(e):
+            e.acceptProposedAction()
+            self.video_container.set_drop_hint(True)
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if self._dropped_video(e):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):
+        self.video_container.set_drop_hint(False)
+
+    def dropEvent(self, e):
+        self.video_container.set_drop_hint(False)
+        path = self._dropped_video(e)
+        if not path:
+            e.ignore()
             return
-        self._shedding = True
-        try:
-            self._shed_toolbar_items_now()
-        finally:
-            self._shedding = False
-
-    def _shed_toolbar_items_now(self):
-        lay = self._tb_wrap.layout()
-        for w_ in (self.version_btn, self.history_combo):
-            w_.setVisible(True)
-        for w_ in (self.version_btn, self.history_combo):
-            lay.activate()
-            if lay.totalMinimumSize().width() <= self._tb_wrap.width():
-                break
-            w_.setVisible(False)
-
-    def _fit_toolbar(self):
-        """Chaque bouton garde au moins la largeur de son texte (jamais tronqué) :
-        c'est la liste d'historique qui encaisse le manque de place."""
-        for b in (self.open_btn, self.new_win_btn, self.merge_btn, self.hl_btn):
-            b.setMinimumWidth(0)
-            b.setMinimumWidth(b.sizeHint().width())
-        # Puces dont le texte change d'état : largeur FIXE calée sur le texte le plus long
-        # (« Son » / « Muet », 1× … 3×) : jamais tronquées, la barre ne bouge pas au basculement.
-        def _fixed_for(w, texts, pad=14):
-            w.ensurePolished()
-            fm = w.fontMetrics()
-            w.setFixedWidth(max(fm.horizontalAdvance(t) for t in texts) + 2 * pad + 2 + 6)
-        _fixed_for(self.mute_btn, ("Son", "Muet"))
-        _fixed_for(self.speed_lbl, [f"{r:g}×" for r in self._speed_presets])
-        self.history_combo.setMinimumWidth(90)
+        e.acceptProposedAction()
+        QTimer.singleShot(0, lambda: self._load_video(path))
 
     # ── Player ────────────────────────────────────────────────────────────────
 
@@ -951,9 +971,22 @@ class MainWindow(QMainWindow):
         self.player.positionChanged.connect(lambda ms: self._on_position(ms / 1000.0))
         self.player.durationChanged.connect(self._on_duration)
         self.timeline.seek_requested.connect(self._seek)
+        tr = self.video_container.transport
+        self.player.playbackStateChanged.connect(
+            lambda st: tr.set_playing(st == QMediaPlayer.PlaybackState.PlayingState))
+        tr.play_clicked.connect(self._toggle_play)
+        tr.seek_by.connect(lambda d: self._seek(self.player.position() / 1000.0 + d))
+        tr.speed_clicked.connect(self._cycle_speed)
+        tr.mute_clicked.connect(self._toggle_mute)
+        tr.hl_prev.connect(lambda: self._hl_step(-1, wrap=False))
+        tr.hl_next.connect(lambda: self._hl_step(1, wrap=False))
+        tr.hl_replay.connect(self._hl_replay)
+        tr.hl_keep.connect(lambda: self._hl_decide(True))
+        tr.hl_drop.connect(lambda: self._hl_decide(False))
 
     def _on_duration(self, ms: int):
         self.duration = ms / 1000.0
+        self.video_container.transport.set_time(self.current_time, self.duration)
         # La session se charge avant que le lecteur annonce la durée : les
         # séquences (donc le résumé highlight) ne sont calculables qu'ici.
         self._hl_refresh_summary()
@@ -984,21 +1017,35 @@ class MainWindow(QMainWindow):
         self._sync_list_to_playhead(t)
         if self._hl_review:
             self._hl_on_position(t)
+        tr = self.video_container.transport
+        tr.set_time(t, self.duration)
+        if self.is_cutting and self.cut_start is not None:
+            tr.set_cut_elapsed(t - self.cut_start)
         self.timeline.refresh(self.actions_data, self.duration, t,
                                self.cut_start if self.is_cutting else None,
-                               highlights=self._hl_marks,
+                               highlights=self._hl_marks if self._hl_review else [],
                                review_span=self._hl_review_span())
 
     def _apply_mute_state(self):
         if hasattr(self, "audio_out"):
             self.audio_out.setVolume(0.0 if self._muted else 1.0)
-        if hasattr(self, "mute_btn"):
-            self.mute_btn.setChecked(self._muted)
-            self.mute_btn.setText("Muet" if self._muted else "Son")
+        if hasattr(self, "video_container"):
+            self.video_container.transport.set_muted(self._muted)
 
     def _toggle_mute(self):
         self._muted = not self._muted
         self._apply_mute_state()
+
+    def _toggle_play(self):
+        st = self.player.playbackState()
+        (self.player.pause() if st == QMediaPlayer.PlaybackState.PlayingState
+         else self.player.play())
+
+    def _cycle_speed(self):
+        """Clic sur la vitesse : 1× → 1,5× → 2× → 3× → 1×."""
+        presets = self._speed_presets
+        i = presets.index(self._playback_speed) if self._playback_speed in presets else -1
+        self._set_speed(presets[(i + 1) % len(presets)])
 
     # ── File open ─────────────────────────────────────────────────────────────
 
@@ -1038,8 +1085,10 @@ class MainWindow(QMainWindow):
         self.history_combo.clear()
         self.history_combo.addItem("Vidéos récentes…")
         for path in items:
-            label = f"{Path(path).name}  →  {self._history_export_name_for_path(path)}"
-            self.history_combo.addItem(label, path)
+            export = self._history_export_name_for_path(path)
+            self.history_combo.addItem(f"{Path(path).name}  →  {export}", path)
+            self.history_combo.setItemData(self.history_combo.count() - 1, export,
+                                           Qt.ItemDataRole.UserRole + 1)
         current_idx = 0
         if self.video_path:
             for i, path in enumerate(items, start=1):
@@ -1049,6 +1098,9 @@ class MainWindow(QMainWindow):
         self.history_combo.setCurrentIndex(current_idx)
         self.history_combo.setEnabled(bool(items))
         self.history_combo.blockSignals(False)
+        self._recent_cache = [(path, Path(path).name, self.history_combo.itemData(i, Qt.ItemDataRole.UserRole + 1) or "")
+                              for i, path in enumerate(items, start=1)]
+        self.video_container.empty.set_recents(self._recent_cache[:3])
 
     def _load_history_selection(self, index: int):
         if index <= 0:
@@ -1088,6 +1140,9 @@ class MainWindow(QMainWindow):
 
     def _load_video(self, path: str, record_history: bool = True):
         self.video_path = path
+        self.doc_chip.set_name(Path(path).name)
+        self.video_container.set_empty(False)
+        self.timeline.show()
         self._video_hash_val = _video_hash(path)
         self._update_export_placeholder()
         self.actions_data.clear()
@@ -1108,6 +1163,7 @@ class MainWindow(QMainWindow):
         self._highlights = []
         self._intro_saved = None
         self._load_session()
+        self._refresh_hint_mode()
         if record_history:
             self._record_recent_video(path)   # rafraîchit déjà le combo
         self._persist_recent_videos()
@@ -1124,7 +1180,7 @@ class MainWindow(QMainWindow):
         Le filtre est posé sur toute l'application : sans ce garde, taper dans un
         dialogue (carte d'intro, fusion…) ajoutait des points derrière.
         """
-        if QApplication.activeModalWidget() is not None:
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
             return False
         if QApplication.activeWindow() is not self:
             return False
@@ -1168,11 +1224,6 @@ class MainWindow(QMainWindow):
         self.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def eventFilter(self, obj: QObject, e: QEvent) -> bool:
-        # (filtre installé sur toute l'app : il reçoit aussi les Resize de la barre)
-        if (e.type() == QEvent.Type.Resize and obj is getattr(self, "_tb_wrap", None)
-                and hasattr(self, "version_btn")):
-            self._shed_toolbar_items()
-            return False
         if e.type() == QEvent.Type.KeyPress and not e.isAutoRepeat():
             k  = e.key()
             if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._leave_field_on_enter():
@@ -1184,6 +1235,11 @@ class MainWindow(QMainWindow):
                     and isinstance(QApplication.focusWidget(), ToggleRow)):
                 return super().eventFilter(obj, e)
             if self._shortcuts_active():
+                # « ? » avant les lettres : en AZERTY c'est ⇧ + la touche « , » (emplacement du M).
+                if e.text() == "?":
+                    self._toggle_sheet(); return True
+                if k == Qt.Key.Key_Escape and self.shortcut_sheet.is_open():
+                    self.shortcut_sheet.close_sheet(); return True
                 if lk == "A":     self._add_point(1); return True
                 if lk == "S":     self._add_point(2); return True
                 if lk == "F":     self._add_serve_swap(); return True
@@ -1212,9 +1268,7 @@ class MainWindow(QMainWindow):
                     if k == Qt.Key.Key_Space:  self._hl_replay(); return True
                     if k == Qt.Key.Key_Escape: self._hl_exit();   return True
                 if k == Qt.Key.Key_Space:
-                    st = self.player.playbackState()
-                    (self.player.pause() if st == QMediaPlayer.PlaybackState.PlayingState
-                     else self.player.play())
+                    self._toggle_play()
                     return True
                 if lk == "M":
                     self._toggle_mute()
@@ -1278,17 +1332,20 @@ class MainWindow(QMainWindow):
         self.cut_start  = self.current_time
         self.player.setPlaybackRate(2.0)
         self.video_container.set_cutting(True)
+        self._refresh_hint_mode()
 
     def _set_speed(self, rate: float):
         self._playback_speed = rate
-        self.player.setPlaybackRate(rate)
-        self.speed_lbl.setText(f"{rate:g}×")
+        if not self.is_cutting:          # la coupe garde son 2× ; la vitesse choisie revient après
+            self.player.setPlaybackRate(rate)
+        self.video_container.transport.set_speed(rate)
 
     def _end_cut(self):
         if not self.is_cutting: return
         self.is_cutting = False
         self.player.setPlaybackRate(self._playback_speed)
         self.video_container.set_cutting(False)
+        self._refresh_hint_mode()
         if self.cut_start is not None and self.current_time > self.cut_start:
             self._push_history()
             self.actions_data.append(
@@ -1325,7 +1382,7 @@ class MainWindow(QMainWindow):
         if self.rot_toggle.isChecked() != on:
             self.rot_toggle.setChecked(on)      # rappelle cette méthode via toggled
             return
-        self.rot_toggle.setText(f"{'▾' if on else '▸'}  Rotation")
+        self.rot_toggle.setText(f"{'▾' if on else '▸'}  ROTATION")
         self.rot_body.setVisible(on)
 
     def _toggle_rotation(self):
@@ -1412,8 +1469,8 @@ class MainWindow(QMainWindow):
         dlg.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         dlg.resize(620, 560)
         dlg.setMinimumSize(360, 280)
-        themed(dlg, lambda: f"QDialog{{background:{UI['bg']}; color:{UI['text']};}}")
-        glass_dialog(dlg)
+        themed(dlg, lambda: f"QDialog{{background:{_pane_bg()}; color:{UI['text']};}}")
+        theme_window(dlg, veil=130)
 
         outer = QVBoxLayout(dlg)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -1422,12 +1479,12 @@ class MainWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        themed(scroll, lambda: f"QScrollArea{{background:{UI['bg']}; border:none;}}")
+        themed(scroll, lambda: f"QScrollArea{{background:{_pane_bg()}; border:none;}}")
         outer.addWidget(scroll)
 
         body = QWidget()
         body.setObjectName("statsBody")
-        themed(body, lambda: f"QWidget#statsBody{{background:{UI['bg']};}}")
+        themed(body, lambda: f"QWidget#statsBody{{background:{_pane_bg()};}}")
         scroll.setWidget(body)
 
         content = QVBoxLayout(body)
@@ -1439,7 +1496,7 @@ class MainWindow(QMainWindow):
 
         def sec_lbl(text):
             label = QLabel(text)
-            themed(label, lambda: f"color:{UI['text']};font-size:15px;font-weight:600;margin-top:6px;")
+            themed(label, lambda: f"color:{UI['accent'] if is_marble() else UI['faint']};font-size:10px;font-weight:bold;letter-spacing:2px;margin-top:6px;{serif_css()}")
             return label
 
         def hline():
@@ -1453,9 +1510,9 @@ class MainWindow(QMainWindow):
             themed(empty, lambda: f"font-size:13px; color:{UI['muted']};")
             content.addWidget(empty)
         else:
-            title = QLabel("Match terminé")
+            title = QLabel("MATCH TERMINÉ")
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            themed(title, lambda: f"color:{UI['muted']};font-size:13px;font-weight:600;")
+            themed(title, lambda: f"color:{UI['dim']};font-size:10px;font-weight:bold;letter-spacing:4px;{serif_css()}")
             content.addWidget(title)
 
             score = QLabel()
@@ -1484,7 +1541,7 @@ class MainWindow(QMainWindow):
                 content.addWidget(ranks)
             content.addWidget(hline())
 
-            content.addWidget(sec_lbl("Stats globales"))
+            content.addWidget(sec_lbl("STATS GLOBALES"))
             p1_wins = stats["p1_sets"] > stats["p2_sets"]
             global_rows = [
                 ("Sets gagnés",
@@ -1518,7 +1575,7 @@ class MainWindow(QMainWindow):
                 content.addWidget(row)
 
             content.addWidget(hline())
-            content.addWidget(sec_lbl("Détail par set"))
+            content.addWidget(sec_lbl("DÉTAIL PAR SET"))
             for i, sd in enumerate(stats["sets"]):
                 sp1, sp2 = sd["score"]
                 header_color = "p1" if sp1 > sp2 else "p2"
@@ -1740,19 +1797,13 @@ class MainWindow(QMainWindow):
             return
         self._hl_goto(nxt % n)
 
-    def _hl_toggle(self):
-        if self._hl_review:
-            self._hl_exit()
-        else:
-            self._hl_enter()
-
     def _hl_enter(self):
         if not self.video_path or self.duration <= 0:
-            self.hl_btn.setChecked(False)
+            self.mode_seg.set_highlight(False)
             return
         self._hl_refresh_summary()
         if not self._hl_segments:
-            self.hl_btn.setChecked(False)
+            self.mode_seg.set_highlight(False)
             self._hl_status_msg("Aucune séquence à trier — ajoute d'abord des coupes.", "warn")
             return
         idx = self._hl_next_undecided(-1)
@@ -1763,7 +1814,7 @@ class MainWindow(QMainWindow):
             self._hl_status_msg("Toutes les séquences sont triées — I / N pour corriger, "
                                 "← → pour changer de séquence.", "warn")
         self._hl_review = True
-        self.hl_btn.setChecked(True)
+        self.mode_seg.set_highlight(True)
         self._set_hints_mode(True)
         self._hl_goto(idx)
 
@@ -1812,18 +1863,18 @@ class MainWindow(QMainWindow):
             self._hl_goto(self._hl_idx)
 
     def _set_hints_mode(self, highlight: bool):
-        """Bandeau des raccourcis : page du mode highlight ou du montage."""
-        if hasattr(self, "hints_stack"):
-            self.hints_stack.setCurrentIndex(1 if highlight else 0)
+        """Ligne d'aide et feuille « ? » ouverte : suivent le mode."""
+        self._refresh_hint_mode()
+        if self.shortcut_sheet.is_open():
+            self.shortcut_sheet.open("hl" if highlight else "edit")
 
     def _hl_exit(self, summary: bool = False):
         self._hl_review = False
         self._set_hints_mode(False)
         self._hl_waiting = False
         self._hl_idx = -1
-        if hasattr(self, "hl_btn"):
-            self.hl_btn.setChecked(False)
-        self.video_container.set_highlight_hud(None)
+        self.mode_seg.set_highlight(False)
+        self.video_container.transport.set_hl(False)
         if summary:
             kept, rej, _ = _highlight_counts(self._hl_status)
             self._hl_status_msg(f"✓ Tri terminé : {kept} gardée{'s' if kept > 1 else ''} · "
@@ -1837,24 +1888,17 @@ class MainWindow(QMainWindow):
         self.export_status.show()
 
     def _hl_update_hud(self):
+        """État Highlights dans la barre de lecture : séquence n / N et sa décision."""
+        tr = self.video_container.transport
         if not self._hl_review:
-            self.video_container.set_highlight_hud(None)
+            tr.set_hl(False)
             return
         n = len(self._hl_segments)
         if not (0 <= self._hl_idx < n):
-            self.video_container.set_highlight_hud(
-                "MODE HIGHLIGHT  ·  clique une séquence sur la timeline  ·  Échap quitter", "pending")
+            tr.set_hl(True, -1, n, None)
             return
-        st = self._hl_status[self._hl_idx]
-        txt = f"SÉQUENCE {self._hl_idx + 1} / {n}  ·  {KL('I')} garder  ·  {KL('N')} jeter  ·  ← → naviguer"
-        state = "pending"
-        if st is True:
-            txt += "  ·  ✓ GARDÉE"; state = "keep"
-        elif st is False:
-            txt += "  ·  ✗ REJETÉE"; state = "reject"
-        if self._hl_waiting:
-            txt = "FIN DE SÉQUENCE — " + txt + "  ·  Espace revoir"
-        self.video_container.set_highlight_hud(txt, state)
+        st = self._hl_status[self._hl_idx] if self._hl_idx < len(self._hl_status) else None
+        tr.set_hl(True, self._hl_idx, n, st)
 
     def _hl_on_position(self, t: float):
         """Appelé à chaque position pendant la revue : pause en fin de séquence."""
@@ -1914,10 +1958,6 @@ class MainWindow(QMainWindow):
         completed, (cur_p1, cur_p2) = compute_sets(self.actions_data)
         self.scoreboard.update_scores(completed, cur_p1, cur_p2)
         self.scoreboard.set_serving(self._compute_current_server())
-        self.video_container.update_score(
-            self.scoreboard.p1_name(), self.scoreboard.p2_name(),
-            completed, cur_p1, cur_p2,
-        )
 
     # ── UI refresh ────────────────────────────────────────────────────────────
 
@@ -2000,7 +2040,7 @@ class MainWindow(QMainWindow):
         self._hl_resync()
         self.timeline.refresh(self.actions_data, self.duration, self.current_time,
                                self.cut_start if self.is_cutting else None,
-                               highlights=self._hl_marks,
+                               highlights=self._hl_marks if self._hl_review else [],
                                review_span=self._hl_review_span())
         self._sync_preview_rotation()   # une rotation ajoutée/annulée se voit tout de suite
         self._hl_refresh_summary()
@@ -2379,7 +2419,7 @@ class MainWindow(QMainWindow):
 
     def _check_updates(self):
         from pongedit import update_ui
-        update_ui.version_menu(self, self.version_btn)
+        update_ui.manual_check(self, self.more_btn)
 
     def _open_new_window(self):
         try:
@@ -2588,21 +2628,29 @@ class MainWindow(QMainWindow):
         themed(self.export_status, lambda: f"color:{UI[key]};font-size:11px;")
 
     @staticmethod
-    def _theme_icon(dark: bool) -> QIcon:
-        """Soleil (thème sombre actif → aller au clair) ou croissant de lune."""
-        from PySide6.QtGui import QPixmap, QPainterPath
+    def _theme_icon(target: str) -> QIcon:
+        """Icône du thème VERS lequel le bouton bascule : soleil (clair), losange de marbre
+        (marbre) ou croissant de lune (sombre)."""
+        from PySide6.QtGui import QPixmap, QPainterPath, QPolygonF
         from PySide6.QtCore import QPointF
         dpr, sz = 2, 20
         pm = QPixmap(sz * dpr, sz * dpr); pm.setDevicePixelRatio(dpr); pm.fill(Qt.transparent)
         p = QPainter(pm); p.setRenderHint(QPainter.Antialiasing)
         col = QColor(UI["text"]); c = QPointF(sz / 2, sz / 2)
-        if dark:
+        if target == "light":
             p.setPen(QPen(col, 1.6, Qt.SolidLine, Qt.RoundCap)); p.setBrush(col)
             p.drawEllipse(c, 3.6, 3.6)
             for i in range(8):
                 a = math.radians(i * 45)
                 p.drawLine(QPointF(c.x() + 6.2 * math.cos(a), c.y() + 6.2 * math.sin(a)),
                            QPointF(c.x() + 8.4 * math.cos(a), c.y() + 8.4 * math.sin(a)))
+        elif target == "marble":
+            gold = QColor("#C9A45C")
+            p.setPen(QPen(gold, 1.4)); p.setBrush(Qt.NoBrush)
+            p.drawPolygon(QPolygonF([QPointF(c.x(), c.y() - 8), QPointF(c.x() + 6, c.y()),
+                                     QPointF(c.x(), c.y() + 8), QPointF(c.x() - 6, c.y())]))
+            p.setPen(QPen(gold, 1.0))
+            p.drawLine(QPointF(c.x() - 2.5, c.y() - 3), QPointF(c.x() + 1.5, c.y() + 4.5))
         else:
             moon = QPainterPath(); moon.addEllipse(c, 7.5, 7.5)
             cut = QPainterPath(); cut.addEllipse(QPointF(c.x() + 4, c.y() - 3.2), 6.4, 6.4)
@@ -2611,13 +2659,13 @@ class MainWindow(QMainWindow):
         return QIcon(pm)
 
     def _update_theme_btn(self):
-        dark = is_dark()
-        self.theme_btn.setIcon(self._theme_icon(dark))
+        target = next_theme()
+        self.theme_btn.setIcon(self._theme_icon(target))
         self.theme_btn.setIconSize(QSize(20, 20))
-        self.theme_btn.setToolTip("Passer en thème clair" if dark else "Passer en thème sombre")
+        self.theme_btn.setToolTip(f"Passer en thème {THEME_LABELS[target]}")
 
     def _toggle_theme(self):
-        """Bascule sombre/clair avec un révélateur circulaire parti du bouton :
+        """Passe au thème suivant (sombre → clair → marbre) avec un révélateur circulaire parti du bouton :
         l'ancien rendu reste affiché par-dessus et un trou circulaire grandissant
         laisse apparaître le nouveau thème."""
         if getattr(self, "_theme_anim", None) is not None:
@@ -2626,9 +2674,9 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QRegion
         old = self.grab()
         center = self.theme_btn.mapTo(self, self.theme_btn.rect().center())
-        new_dark = not is_dark()
-        save_theme_choice(new_dark)
-        apply_palette(new_dark)
+        new_theme = next_theme()
+        save_theme_choice(new_theme)
+        apply_theme_name(new_theme)
         self.apply_theme()
         self._update_theme_btn()
 
@@ -2673,11 +2721,19 @@ class MainWindow(QMainWindow):
         try:
             self._apply_styles()
             restyle_registered()
+            if hasattr(self, "_theme_backdrop"):
+                self._theme_backdrop.refresh()
             if hasattr(self, "theme_btn"):
                 self._update_theme_btn()
             self.timeline.theme_changed()
             self.action_list.viewport().update()
             self.timeline.update()
+            self.doc_chip.updateGeometry()          # titre en serif en marbre : largeur différente
+            self._topbar.relayout()
+            vc = self.video_container
+            for w_ in (self.doc_chip, self.mode_seg, self.theme_btn, self.more_btn, self.hint_bar,
+                       vc, vc.transport, vc.empty, vc.video_view.viewport(), self.shortcut_sheet):
+                w_.update()
         finally:
             self.setUpdatesEnabled(True)
         self.update()
@@ -2698,127 +2754,94 @@ class MainWindow(QMainWindow):
                 item.setForeground(QColor(UI["p1"]) if a.player == 1 else QColor(UI["p2"]))
 
     def _apply_styles(self):
-        # Verre néon « Cockpit » : fonds translucides, texte blanc sur vitre sombre, bords
-        # fins avec reflet en haut. Jetons UI dans style.py. Un border-radius supérieur à la
-        # moitié de la hauteur serait ignoré par Qt : tous les rayons restent en dessous.
-        self.setStyleSheet(f"""
+        # Palette : jetons UI du thème actif (sombre, clair ou marbre, cf. style.py). Sombre et
+        # clair = l'interface d'origine, à plat ; le marbre ajoute un bloc de surcharges en fin.
+        self.setStyleSheet(squircle_qss(f"""
             QMainWindow, QWidget {{
-                background:transparent; color:{UI['text']}; font-size:13px;
+                background:{UI['bg']}; color:{UI['text']}; font-size:13px;
             }}
-            QDialog, QMessageBox {{ background:{UI['veil']}; }}
+            QDialog {{ background:{UI['bg']}; }}
 
             QToolTip {{
-                background:{UI['popup']}; color:{UI['text']};
-                border:1px solid {UI['border_hover']}; border-radius:8px;
+                background:{UI['raised']}; color:{UI['text']};
+                border:1px solid {UI['border']}; border-radius:6px;
                 padding:6px 9px; font-size:12px;
             }}
-            QMenu {{
-                background:{UI['popup']}; color:{UI['text']}; border:1px solid {UI['border_hover']};
-                border-radius:10px; padding:4px;
-            }}
-            QMenu::item {{ padding:6px 18px; border-radius:6px; }}
-            QMenu::item:selected {{ background:{UI['selected']}; }}
 
-            /* ── Cartes de verre ── */
-            QFrame#card, QFrame#hints, QFrame#toolbar {{ background:transparent; border:none; }}
+            /* ── Cartes de section ── */
+            QFrame#card {{
+                background:{UI['surface']}; border:1px solid {UI['border']};
+                border-radius:10px;
+            }}
             QLabel {{ background:transparent; }}
             QWidget#scoreboard, QWidget#scoreboard > QWidget {{ background:transparent; }}
             QLabel#sectionTitle {{
-                color:{UI['text']}; font-size:15px; font-weight:600; background:transparent; padding:0;
+                color:{UI['muted']}; font-size:10px; font-weight:700;
+                letter-spacing:2px; background:transparent; padding:0;
             }}
             QPushButton#sectionToggle {{
                 background:transparent; border:none; padding:0; min-height:0;
-                color:{UI['text']}; font-size:15px; font-weight:600; text-align:left;
+                color:{UI['muted']}; font-size:10px; font-weight:700;
+                letter-spacing:2px; text-align:left;
             }}
-            QPushButton#sectionToggle:hover {{ color:{UI['accent']}; background:transparent; }}
+            QPushButton#sectionToggle:hover {{ color:{UI['text']}; background:transparent; }}
             QLabel#fieldLabel {{
-                color:{UI['muted']}; font-size:12px; background:transparent;
-            }}
-            QLabel#kbd {{
-                background:{UI['raised']}; color:{UI['text']}; border:1px solid {UI['border']};
-                border-radius:8px; padding:1px 7px; font-size:11px; font-weight:600;
-            }}
-            QLabel#hint {{ color:{UI['muted']}; font-size:12px; background:transparent; }}
-            QLabel#badge {{
-                background:{UI['surface']}; color:{UI['text']}; border:1px solid {UI['border']};
-                border-radius:17px; padding:0 14px;
-                font-size:12px; font-weight:600;
+                color:{UI['muted']}; font-size:11px; background:transparent;
             }}
 
             /* ── Boutons ── */
             QPushButton {{
-                background:{UI['raised']}; color:{UI['text']}; border:1px solid {UI['border_hover']};
-                padding:7px 14px; border-radius:14px; min-height:20px;
+                background:{UI['raised']}; color:{UI['text']}; border:1px solid {UI['border']};
+                padding:7px 14px; border-radius:8px; min-height:20px;
             }}
             QPushButton:hover    {{ background:{UI['hover']}; border-color:{UI['border_hover']}; }}
-            QPushButton:pressed  {{ background:{UI['glass_top']}; }}
-            QPushButton:disabled {{ background:{UI['glass_top']}; color:{UI['faint']}; border-color:{UI['border']}; }}
-            QPushButton:focus    {{ outline:none; }}
+            QPushButton:pressed  {{ background:{UI['surface']}; }}
+            QPushButton:disabled {{ background:{UI['surface']}; color:{UI['faint']}; border-color:{UI['border']}; }}
 
-            /* Bouton principal : accent bleu -> cyan léger, filet clair fin, texte blanc. */
             QPushButton[variant="primary"] {{
-                background:qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 rgba(60,130,235,170), stop:1 rgba(92,200,255,150));
-                color:{UI['text']}; border:1px solid rgba(190,232,255,150);
-                font-weight:700; padding:9px 16px; border-radius:16px;
+                background:{UI['accent']}; color:{UI['on_accent']}; border:none;
+                font-weight:700; padding:9px 16px;
             }}
-            QPushButton[variant="primary"][inToolbar="true"] {{ padding:0 18px; border-radius:17px; }}
-            QPushButton[variant="primary"]:hover {{
-                background:qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 rgba(75,145,245,205), stop:1 rgba(110,212,255,185));
-                border-color:rgba(220,244,255,200);
-            }}
-            QPushButton[variant="primary"]:pressed  {{ background:rgba(60,130,235,120); }}
-            QPushButton[variant="primary"]:disabled {{
-                background:{UI['accent_dis_bg']}; color:{UI['accent_dis_fg']}; border-color:{UI['border']};
-            }}
+            QPushButton[variant="primary"]:hover    {{ background:{UI['accent_hover']}; }}
+            QPushButton[variant="primary"]:pressed  {{ background:{UI['accent_pressed']}; }}
+            QPushButton[variant="primary"]:disabled {{ background:{UI['accent_dis_bg']}; color:{UI['accent_dis_fg']}; }}
 
             QPushButton[variant="danger"] {{
-                background:{UI['danger_pressed']}; color:{UI['danger_text']};
-                border:1px solid {UI['danger_edge']}; font-size:12px;
+                background:transparent; color:{UI['danger']};
+                border:1px solid {UI['danger_bg']}; font-size:12px;
             }}
             QPushButton[variant="danger"]:hover   {{ background:{UI['danger_bg']}; color:{UI['danger_soft']}; }}
             QPushButton[variant="danger"]:pressed {{ background:{UI['danger_pressed']}; }}
 
             QPushButton[variant="ghost"] {{
                 background:transparent; color:{UI['muted']};
-                border:1px solid {UI['border_hover']}; font-size:12px;
+                border:1px solid {UI['border']}; font-size:12px;
             }}
             QPushButton[variant="ghost"]:hover   {{ background:{UI['raised']}; color:{UI['text']}; }}
-            QPushButton[variant="ghost"]:pressed {{ background:{UI['glass_top']}; }}
+            QPushButton[variant="ghost"]:pressed {{ background:{UI['surface']}; }}
 
-            QPushButton[variant="toolbar"] {{
-                background:{UI['raised']}; color:{UI['muted']}; border:1px solid {UI['border']};
-                padding:0 14px; border-radius:17px;
-            }}
-            QPushButton[variant="toolbar"]:hover   {{ background:{UI['hover']}; color:{UI['text']}; }}
-            QPushButton[variant="toolbar"]:checked {{ background:rgba(255,90,106,40); color:{UI['danger_text']}; border:1px solid rgba(255,90,106,115); }}
-            QPushButton#hlBtn:checked {{ background:{UI['success_bg']}; color:{UI['success']}; border-color:{UI['success_edge']}; }}
 
             QPushButton[variant="seg"] {{
                 background:transparent; color:{UI['muted']}; border:none;
-                border-radius:10px; font-size:12px; padding:4px 10px; min-height:20px;
+                border-radius:6px; font-size:11px; padding:4px 10px; min-height:20px;
             }}
             QPushButton[variant="seg"]:hover   {{ color:{UI['text']}; background:{UI['hover']}; }}
-            QPushButton[variant="seg"]:checked {{
-                background:{UI['accent_bg']}; color:{UI['text']}; font-weight:700;
-                border:1px solid {UI['accent_edge']};
-            }}
-            QWidget#segGroup {{ background:{UI['field']}; border:1px solid {UI['border']}; border-radius:14px; }}
+            QPushButton[variant="seg"]:checked {{ background:{UI['accent']}; color:{UI['on_accent']}; font-weight:700; }}
+            QWidget#segGroup {{ background:{UI['raised']}; border:1px solid {UI['border']}; border-radius:8px; }}
 
             /* ── Champs ── */
             QLineEdit {{
-                background:{UI['field']}; border:1px solid {UI['border']};
-                border-radius:10px; padding:6px 10px; color:{UI['text']};
-                selection-background-color:{UI['accent_edge']}; selection-color:{UI['text']};
+                background:{UI['raised']}; border:1px solid {UI['border']};
+                border-radius:8px; padding:6px 10px; color:{UI['text']};
+                selection-background-color:{UI['accent']}; selection-color:{UI['on_accent']};
             }}
             QLineEdit:hover {{ border-color:{UI['border_hover']}; }}
             QLineEdit:focus {{ border:1px solid {UI['accent']}; }}
             QLineEdit::placeholder {{ color:{UI['faint']}; }}
 
             QSpinBox, QDoubleSpinBox {{
-                background:{UI['field']}; border:1px solid {UI['border']};
-                border-radius:10px; padding:5px 8px; color:{UI['text']};
+                background:{UI['raised']}; border:1px solid {UI['border']};
+                border-radius:8px; padding:5px 8px; color:{UI['text']};
             }}
             QSpinBox:focus, QDoubleSpinBox:focus {{ border-color:{UI['accent']}; }}
             QSpinBox::up-button, QDoubleSpinBox::up-button,
@@ -2827,15 +2850,15 @@ class MainWindow(QMainWindow):
             QCheckBox {{ color:{UI['muted']}; font-size:12px; spacing:8px; background:transparent; }}
             QCheckBox::indicator {{
                 width:16px; height:16px; border-radius:5px;
-                border:1px solid {UI['border_hover']}; background:{UI['field']};
+                border:1px solid {UI['border']}; background:{UI['raised']};
             }}
             QCheckBox::indicator:hover {{ border-color:{UI['accent']}; }}
             QCheckBox::indicator:checked {{ background:{UI['accent']}; border-color:{UI['accent']}; }}
 
             /* ── Liste déroulante ── */
             QComboBox {{
-                background:{UI['field']}; color:{UI['text']};
-                border:1px solid {UI['border']}; border-radius:14px;
+                background:{UI['raised']}; color:{UI['text']};
+                border:1px solid {UI['border']}; border-radius:8px;
                 padding:6px 28px 6px 12px; min-height:18px;
             }}
             QComboBox:hover    {{ border-color:{UI['border_hover']}; }}
@@ -2847,52 +2870,181 @@ class MainWindow(QMainWindow):
                 border-top:5px solid {UI['muted']}; margin-right:10px;
             }}
             QComboBox QAbstractItemView {{
-                background:{UI['popup']}; color:{UI['text']};
-                border:1px solid {UI['border_hover']}; border-radius:10px;
-                selection-background-color:{UI['accent_bg']}; selection-color:{UI['text']};
+                background:{UI['raised']}; color:{UI['text']};
+                border:1px solid {UI['border']}; border-radius:8px;
+                selection-background-color:{UI['accent']}; selection-color:{UI['on_accent']};
                 outline:none; padding:4px;
             }}
 
             /* ── Listes ── */
             QListWidget {{
-                background:{UI['field']}; border:1px solid {UI['border']}; border-radius:12px;
+                background:{UI['bg']}; border:1px solid {UI['border']}; border-radius:8px;
                 font-size:12px; padding:4px; outline:none;
             }}
             QListWidget::item {{
-                padding:6px 10px; border-radius:8px; border-left:3px solid transparent;
+                padding:6px 10px; border-radius:6px; border-left:3px solid transparent;
                 color:{UI['text']};
             }}
-            QListWidget::item:hover    {{ background:{UI['raised']}; }}
+            QListWidget::item:hover    {{ background:{UI['surface']}; }}
             QListWidget::item:selected {{
                 background:{UI['selected']}; border-left:3px solid {UI['accent']}; color:{UI['text']};
             }}
 
             /* ── Barre de progression ── */
             QProgressBar {{
-                border:none; border-radius:9px; background:{UI['border']};
+                border:none; border-radius:4px; background:{UI['raised']};
+                text-align:center; color:{UI['text']}; font-size:11px; font-weight:700;
+                min-height:18px; max-height:18px;
+            }}
+            QProgressBar::chunk {{ background:{UI['accent']}; border-radius:4px; }}
+
+            /* ── Ascenseurs ── */
+            QScrollBar:vertical {{ background:transparent; width:8px; margin:2px; }}
+            QScrollBar::handle:vertical {{ background:{UI['border']}; border-radius:4px; min-height:24px; }}
+            QScrollBar::handle:vertical:hover {{ background:{UI['border_hover']}; }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; }}
+            QScrollBar:horizontal {{ background:transparent; height:8px; margin:2px; }}
+            QScrollBar::handle:horizontal {{ background:{UI['border']}; border-radius:4px; min-width:24px; }}
+            QScrollBar::handle:horizontal:hover {{ background:{UI['border_hover']}; }}
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width:0; }}
+
+            QSplitter::handle {{ background:{UI['border']}; }}
+        """ + ("" if is_dark() else
+               # Thème clair : coin entre les deux ascenseurs, sinon carré blanc visible.
+               f"QAbstractScrollArea::corner {{ background:{UI['bg']}; border:none; }}")
+            + (self._marble_styles() if is_marble() else "")))
+
+    @staticmethod
+    def _marble_styles() -> str:
+        """Surcharges du thème marbre : fonds translucides (la photo se voit), filets d'or,
+        angles quasi droits, titres en serif, bouton principal en or."""
+        serif = serif_css()
+        gold = "#C9A45C"
+        return f"""
+            /* ══ Marbre ══ */
+            QMainWindow, QWidget {{ background:transparent; }}
+            QDialog, QMessageBox {{ background:{UI['veil']}; }}
+            QToolTip {{
+                background:{UI['popup']}; color:{UI['text']};
+                border:1px solid {UI['border_hover']}; border-radius:2px;
+                padding:6px 9px; font-size:12px;
+            }}
+            QMenu {{
+                background:{UI['popup']}; color:{UI['text']}; border:1px solid {UI['border_hover']};
+                border-radius:2px; padding:4px;
+            }}
+            QMenu::item {{ padding:6px 18px; border-radius:2px; }}
+            QMenu::item:selected {{ background:{UI['selected']}; }}
+
+            QFrame#card {{
+                background:{UI['surface']}; border:1px solid {UI['border']}; border-radius:2px;
+            }}
+            QLabel {{ background:transparent; }}
+            QLabel#sectionTitle, QPushButton#sectionToggle {{
+                color:{UI['accent_hover']}; font-size:12px; font-weight:600; letter-spacing:2px; {serif}
+            }}
+            QPushButton#sectionToggle:hover {{ color:{UI['text']}; background:transparent; }}
+            QLabel#fieldLabel {{ color:{UI['muted']}; font-size:12px; }}
+
+            QPushButton {{
+                background:{UI['raised']}; color:{UI['text']}; border:1px solid {UI['border']};
+                padding:7px 14px; border-radius:2px; min-height:20px;
+            }}
+            QPushButton:hover    {{ background:{UI['hover']}; border-color:{UI['border_hover']}; }}
+            QPushButton:pressed  {{ background:{UI['surface']}; }}
+            QPushButton:disabled {{ background:{UI['surface']}; color:{UI['faint']}; border-color:{UI['border']}; }}
+
+            QPushButton[variant="primary"] {{
+                background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E8CF92, stop:1 #B8914A);
+                color:{UI['on_accent']}; border:1px solid #8E6E33; font-weight:700; padding:9px 16px;
+            }}
+            QPushButton[variant="primary"]:hover {{
+                background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F2DDA6, stop:1 #C9A45C);
+            }}
+            QPushButton[variant="primary"]:pressed  {{ background:{UI['accent_pressed']}; }}
+            QPushButton[variant="primary"]:disabled {{
+                background:{UI['accent_dis_bg']}; color:{UI['accent_dis_fg']}; border-color:{UI['border']};
+            }}
+
+            QPushButton[variant="danger"] {{
+                background:transparent; color:{UI['danger_text']};
+                border:1px solid {UI['danger_edge']}; font-size:12px;
+            }}
+            QPushButton[variant="danger"]:hover   {{ background:{UI['danger_bg']}; color:{UI['danger_soft']}; }}
+            QPushButton[variant="danger"]:pressed {{ background:{UI['danger_pressed']}; }}
+
+            QPushButton[variant="ghost"] {{
+                background:transparent; color:{UI['muted']};
+                border:1px solid {UI['border']}; font-size:12px;
+            }}
+            QPushButton[variant="ghost"]:hover   {{ background:{UI['hover']}; color:{UI['text']}; }}
+            QPushButton[variant="ghost"]:pressed {{ background:{UI['surface']}; }}
+
+
+            QPushButton[variant="seg"] {{
+                background:transparent; color:{UI['muted']}; border:none;
+                border-radius:2px; font-size:11px; padding:4px 10px; min-height:20px;
+            }}
+            QPushButton[variant="seg"]:hover   {{ color:{UI['text']}; background:{UI['hover']}; }}
+            QPushButton[variant="seg"]:checked {{ background:{UI['accent']}; color:{UI['on_accent']}; font-weight:700; }}
+            QWidget#segGroup {{ background:{UI['field']}; border:1px solid {UI['border']}; border-radius:2px; }}
+
+            QLineEdit {{
+                background:{UI['field']}; border:1px solid {UI['border']};
+                border-radius:2px; padding:6px 10px; color:{UI['text']};
+                selection-background-color:{UI['accent']}; selection-color:{UI['on_accent']};
+            }}
+            QLineEdit:hover {{ border-color:{UI['border_hover']}; }}
+            QLineEdit:focus {{ border:1px solid {UI['accent']}; }}
+            QSpinBox, QDoubleSpinBox {{
+                background:{UI['field']}; border:1px solid {UI['border']};
+                border-radius:2px; padding:5px 8px; color:{UI['text']};
+            }}
+            QCheckBox::indicator {{
+                width:16px; height:16px; border-radius:2px;
+                border:1px solid {UI['border_hover']}; background:{UI['field']};
+            }}
+            QCheckBox::indicator:checked {{ background:{UI['accent']}; border-color:{UI['accent']}; }}
+
+            QComboBox {{
+                background:{UI['field']}; color:{UI['text']};
+                border:1px solid {UI['border']}; border-radius:2px;
+                padding:6px 28px 6px 12px; min-height:18px;
+            }}
+            QComboBox QAbstractItemView {{
+                background:{UI['popup']}; color:{UI['text']};
+                border:1px solid {UI['border_hover']}; border-radius:2px;
+                selection-background-color:{UI['selected']}; selection-color:{UI['text']};
+                outline:none; padding:4px;
+            }}
+
+            QListWidget {{
+                background:{UI['field']}; border:1px solid {UI['border']}; border-radius:2px;
+                font-size:12px; padding:4px; outline:none;
+            }}
+            QListWidget::item {{
+                padding:6px 10px; border-radius:2px; border-left:3px solid transparent; color:{UI['text']};
+            }}
+            QListWidget::item:hover    {{ background:{UI['hover']}; }}
+            QListWidget::item:selected {{
+                background:{UI['selected']}; border-left:3px solid {UI['accent']}; color:{UI['text']};
+            }}
+            QTextEdit, QPlainTextEdit {{
+                background:{UI['field']}; color:{UI['text']}; border:1px solid {UI['border']};
+                border-radius:2px; padding:4px;
+            }}
+
+            QProgressBar {{
+                border:1px solid {UI['border']}; border-radius:2px; background:{UI['field']};
                 text-align:center; color:{UI['text']}; font-size:11px; font-weight:700;
                 min-height:18px; max-height:18px;
             }}
             QProgressBar::chunk {{
-                border-radius:9px;
-                background:qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 rgba(60,130,235,230), stop:1 {UI['accent']});
+                border-radius:1px;
+                background:qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #E8CF92, stop:1 #B8914A);
             }}
-
-            /* ── Ascenseurs ── */
-            QScrollBar:vertical {{ background:transparent; width:8px; margin:2px; }}
-            QScrollBar::handle:vertical {{ background:{UI['border_hover']}; border-radius:3px; min-height:24px; }}
-            QScrollBar::handle:vertical:hover {{ background:{UI['spec']}; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; }}
-            QScrollBar:horizontal {{ background:transparent; height:8px; margin:2px; }}
-            QScrollBar::handle:horizontal {{ background:{UI['border_hover']}; border-radius:3px; min-width:24px; }}
-            QScrollBar::handle:horizontal:hover {{ background:{UI['spec']}; }}
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width:0; }}
-
-            QTextEdit, QPlainTextEdit {{
-                background:{UI['field']}; color:{UI['text']}; border:1px solid {UI['border']};
-                border-radius:10px; padding:4px;
-            }}
-            QSplitter::handle {{ background:transparent; }}
-        """)
+            QScrollBar::handle:vertical, QScrollBar::handle:horizontal {{ background:{UI['border_hover']}; }}
+            QAbstractScrollArea::corner {{ background:transparent; border:none; }}
+            QScrollArea, QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{ background:transparent; }}
+        """

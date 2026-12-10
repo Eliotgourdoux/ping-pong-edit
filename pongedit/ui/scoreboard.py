@@ -3,7 +3,7 @@
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QGridLayout, QLabel, QLineEdit, QFrame
 from PySide6.QtCore import Qt, Signal
 
-from pongedit.ui.style import UI, themed
+from pongedit.ui.style import UI, themed, is_marble
 
 
 # ── Scoreboard widget (right panel) ───────────────────────────────────────────
@@ -103,14 +103,14 @@ class ScoreboardWidget(QWidget):
                     pk = "p1" if p == 1 else "p2"
                     themed(lbl, lambda pk=pk: (
                         f"background:{UI[pk]}; color:{UI['on_player']}; font-size:20px; font-weight:800;"
-                        "min-width:40px; min-height:28px; border-radius:10px;"
+                        f"min-width:40px; min-height:28px; border-radius:{2 if is_marble() else 6}px;"
                     ))
                 else:
                     won = mine > other
                     themed(lbl, lambda won=won: (
                         f"background:{UI['raised']}; color:{UI['text'] if won else UI['faint']};"
                         f"font-size:13px; font-weight:{'700' if won else '500'};"
-                        "min-width:26px; min-height:22px; border-radius:8px;"
+                        f"min-width:26px; min-height:22px; border-radius:{2 if is_marble() else 5}px;"
                     ))
             self._grid.addWidget(l1, 0, col_i + 3)
             self._grid.addWidget(l2, 1, col_i + 3)

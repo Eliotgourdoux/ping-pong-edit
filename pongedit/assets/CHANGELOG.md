@@ -1,5 +1,13 @@
 # Journal des changements
 
+## 2.0.0 — 2026-12-10
+- **Nouvelle interface** : la vidéo, sa barre de lecture et la timeline forment un seul moniteur. En haut, il ne reste que trois groupes : la vidéo ouverte, Montage | Highlights, puis le thème et « ⋯ ».
+- **Lecture au clic** sous la vidéo : temps, ±5 s, vitesse et son. La timeline a une règle de temps, et plus aucun voile ne couvre l'image : un point ou une coupe se voit au cadre.
+- **Raccourcis** : la ligne du bas ne montre que les quatre touches utiles du moment ; « ? » ouvre la liste complète.
+- **Trois thèmes** : sombre, clair et marbre. Le nouveau thème se dévoile en cercle à partir du bouton.
+- **Ouvrir une vidéo** : on peut la glisser sur la fenêtre, ou utiliser ⌘O, et ⌘N pour une nouvelle fenêtre (Ctrl+O et Ctrl+N sur Windows).
+- **Export des longs matchs sur Mac** : ffmpeg lance moins de tâches à la fois, pour ne plus perdre le début de la vidéo (l'intro et le premier point).
+
 ## 1.1.9 — 2026-10-12
 - **Nouvelle interface** : style verre sombre et sobre, une seule couleur d'accent (bleu-cyan), cartes aux coins arrondis avec une lumière douce, barre d'outils en capsule. Le thème clair est retiré.
 - **Vidéo plus grande** et encadrée d'une vitre aux coins arrondis, avec une lumière d'ambiance (« ambilight ») qui suit les couleurs de l'image, sans coût sur la lecture.

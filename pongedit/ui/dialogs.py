@@ -15,8 +15,8 @@ from pongedit.export.merge import (
     CANVAS_CHOICES, FIT_CHOICES, MergeWorker, _merge_canvas, _probe_clip_info,
     _segment_display_size,
 )
-from pongedit.ui.glass import glass_dialog
-from pongedit.ui.style import UI, UI_DARK, _field_label, _section, _sep, is_dark, themed
+from pongedit.ui.backdrop import theme_window
+from pongedit.ui.style import UI, UI_DARK, _field_label, _section, _sep, is_dark, is_marble, pane_bg, serif_css, themed
 
 
 class MergeDialog(QDialog):
@@ -36,8 +36,8 @@ class MergeDialog(QDialog):
         self.setMinimumSize(430, 320)
         # Styles via themed() : ré-appliqués à chaud au changement de thème
         # (MainWindow.apply_theme → restyle_registered).
-        themed(self, lambda: f"QDialog{{background:{UI['bg']}; color:{UI['text']};}}")
-        glass_dialog(self)
+        themed(self, lambda: f"QDialog{{background:{pane_bg()}; color:{UI['text']};}}")
+        theme_window(self, veil=130)
 
         self.segments: list[dict] = []
         self.result_path: str | None = None
@@ -62,7 +62,7 @@ class MergeDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        themed(scroll, lambda: f"QScrollArea{{background:{UI['bg']};border:none;}}")
+        themed(scroll, lambda: f"QScrollArea{{background:{pane_bg()};border:none;}}")
         scroll.setWidget(inner)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -85,7 +85,9 @@ class MergeDialog(QDialog):
         root.addWidget(_section("Segments"))
         self.seg_list = QListWidget()
         self.seg_list.setToolTip("Les segments sont collés dans cet ordre")
-        self.seg_list.setStyleSheet("QListWidget{font-size:12px;}")
+        self.seg_list.setStyleSheet(
+            'QListWidget{font-family:"Menlo","SF Mono",monospace; font-size:11px;}'
+        )
         self.seg_list.currentRowChanged.connect(lambda _: self._sync_editor())
         root.addWidget(self.seg_list, 1)
 
@@ -459,8 +461,8 @@ class IntroCardDialog(QDialog):
         memory = memory or {}
         self.setWindowTitle("Carte d'intro")
         self.setMinimumWidth(660)
-        themed(self, lambda: f"QDialog{{background:{UI['bg']}; color:{UI['text']};}}")
-        glass_dialog(self)
+        themed(self, lambda: f"QDialog{{background:{pane_bg()}; color:{UI['text']};}}")
+        theme_window(self, veil=130)
 
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 16, 18, 16)
@@ -488,8 +490,9 @@ class IntroCardDialog(QDialog):
         grid.setVerticalSpacing(6)
         clubs = [c for c in memory.get("recent_clubs", []) if isinstance(c, str)]
         for col, (k, title, tok) in enumerate((("p1", "Joueur 1", "p1"), ("p2", "Joueur 2", "p2"))):
-            head = QLabel(title)
-            themed(head, lambda tok=tok: f"color:{UI[tok + '_text']};font-size:15px;font-weight:600;")
+            head = QLabel(title.upper())
+            themed(head, lambda tok=tok: f"color:{UI[tok + '_text']};font-size:10px;font-weight:700;"
+                                         f"letter-spacing:2px;{serif_css()}")
             grid.addWidget(head, 0, col * 2, 1, 2)
             for row, (f, lbl, ph) in enumerate((("first", "Prénom", "Prénom"),
                                                  ("last", "Nom", "Nom de famille"),
@@ -507,8 +510,8 @@ class IntroCardDialog(QDialog):
         v.addLayout(grid)
 
         v.addWidget(_sep())
-        ev = QLabel("Événement")
-        themed(ev, lambda: f"color:{UI['text']};font-size:15px;font-weight:600;")
+        ev = QLabel("ÉVÉNEMENT")
+        themed(ev, lambda: f"color:{UI['muted']};font-size:10px;font-weight:700;letter-spacing:2px;{serif_css()}")
         v.addWidget(ev)
         erow = QGridLayout()
         erow.setHorizontalSpacing(10)
